@@ -47,7 +47,7 @@ func (r *Renderer) entityQuads(s *world.State, cam Camera) ([]Quad, []label) {
 		if e.Invisible {
 			continue
 		}
-		if e == s.Self && r.Opt.HideSelf {
+		if e == s.Self && r.Opt.HideSelf || r.Opt.HideName != "" && e.Name == r.Opt.HideName {
 			continue
 		}
 		pose := EntityPose(s, e)
@@ -65,6 +65,9 @@ func (r *Renderer) entityQuads(s *world.State, cam Camera) ([]Quad, []label) {
 		switch {
 		case e.Type == "minecraft:item":
 			quads = append(quads, r.itemQuads(s, e, pose, cam, sky, blk)...)
+			continue
+		case e.Type == "minecraft:tnt":
+			quads = append(quads, r.tntQuads(s, e, pose, sky, blk)...)
 			continue
 		case e.IsPlayer():
 			tex, geo := r.playerModel(s, e)
@@ -95,7 +98,77 @@ func (r *Renderer) entityQuads(s *world.State, cam Camera) ([]Quad, []label) {
 			labels = append(labels, label{pos: pose.Pos.Add(mgl32.Vec3{0, h*e.Scale + 0.5, 0}), text: name, dist: dist})
 		}
 	}
+	quads = append(quads, r.explosionQuads(s, cam)...)
 	return quads, labels
+}
+
+// explosionQuads draws the smoke puffs of recent explosions: billboards of the game's smoke
+// sprites, bright yellow-white at first, then grey, growing and rising.
+func (r *Renderer) explosionQuads(s *world.State, cam Camera) []Quad {
+	if len(s.Explosions) == 0 {
+		return nil
+	}
+	tex, ok := r.Pack.Texture("textures/particle/particles")
+	if !ok {
+		return nil
+	}
+	fwd := cam.Dir()
+	right := fwd.Cross(mgl32.Vec3{0, 1, 0})
+	if right.Len() < 1e-4 {
+		right = mgl32.Vec3{1, 0, 0}
+	}
+	right = right.Normalize()
+	up := right.Cross(fwd).Normalize()
+	var out []Quad
+	shown := 0
+	for i := len(s.Explosions) - 1; i >= 0 && shown < 24; i-- {
+		x := s.Explosions[i]
+		age := (s.Now - x.T).Seconds()
+		if age < 0 || age > 2.2 {
+			continue
+		}
+		shown++
+		seed := uint32(x.T/time.Millisecond)*2654435761 + uint32(int32(x.Pos[0]*7+x.Pos[2]*13))
+		rnd := func() float32 {
+			seed ^= seed << 13
+			seed ^= seed >> 17
+			seed ^= seed << 5
+			return float32(seed%10000) / 10000
+		}
+		for k := 0; k < 22; k++ {
+			dir := mgl32.Vec3{rnd()*2 - 1, rnd()*1.6 - 0.5, rnd()*2 - 1}
+			life := 0.9 + float64(rnd())*1.3
+			if age > life {
+				continue
+			}
+			f := age / life
+			p := x.Pos.Add(dir.Mul(float32(1.2 + 1.6*math.Sqrt(f)))).Add(mgl32.Vec3{0, float32(age * 0.6), 0})
+			size := float32(1.3+rnd()*1.5) * float32(0.6+0.8*math.Sqrt(f))
+			// The smoke sprites are the first row of the atlas, largest first.
+			frame := min(7, int(f*8))
+			u0, v0 := float32(7-frame)*8/128, float32(0)
+			u1, v1 := u0+8.0/128, v0+8.0/128
+			var col [3]float32
+			switch {
+			case age < 0.12:
+				col = [3]float32{1.9, 1.8, 1.4}
+			case age < 0.4:
+				t := float32((age - 0.12) / 0.28)
+				col = [3]float32{1.9 - 1.0*t, 1.5 - 0.7*t, 0.9 - 0.2*t}
+			default:
+				g := float32(0.75 - 0.25*f)
+				col = [3]float32{g, g, g}
+			}
+			rr, uu := right.Mul(size/2), up.Mul(size/2)
+			q := Quad{Tex: tex, Mode: ModeCutout}
+			q.V[0] = Vert{P: p.Sub(rr).Add(uu), U: u0, V: v0, C: col, Lit: true}
+			q.V[1] = Vert{P: p.Add(rr).Add(uu), U: u1, V: v0, C: col, Lit: true}
+			q.V[2] = Vert{P: p.Add(rr).Sub(uu), U: u1, V: v1, C: col, Lit: true}
+			q.V[3] = Vert{P: p.Sub(rr).Sub(uu), U: u0, V: v1, C: col, Lit: true}
+			out = append(out, q)
+		}
+	}
+	return out
 }
 
 func (r *Renderer) entityLight(s *world.State, p mgl32.Vec3) (float32, float32) {
@@ -311,7 +384,114 @@ func (r *Renderer) modelQuads(s *world.State, e *world.Entity, pose world.Pose, 
 			out = appendCube(out, cm, c, tex, tw, th, col, sky, blk)
 		}
 	}
+	if e.IsPlayer() || strings.Contains(e.Type, "zombie") || strings.Contains(e.Type, "skeleton") {
+		bone := func(name string) (mgl32.Mat4, bool) {
+			if b, ok := bones[name]; ok {
+				return root.Mul4(boneMat(b, 0)), true
+			}
+			return mgl32.Mat4{}, false
+		}
+		out = r.armourQuads(out, e, bone, col, sky, blk)
+		out = r.heldItemQuads(out, e, bone, col, sky, blk)
+	}
 	return out
+}
+
+// armour pieces: which humanoid bones they cover, texture layer and inflate.
+var armourPieces = [4]struct {
+	bones   []string
+	layer   int
+	inflate float32
+}{
+	{[]string{"head"}, 1, 1.0},
+	{[]string{"body", "rightArm", "leftArm"}, 1, 1.01},
+	{[]string{"body", "rightLeg", "leftLeg"}, 2, 0.5},
+	{[]string{"rightLeg", "leftLeg"}, 1, 1.0},
+}
+
+var armourMaterials = map[string]string{
+	"leather": "leather", "chainmail": "chain", "iron": "iron", "golden": "gold",
+	"diamond": "diamond", "netherite": "netherite", "turtle": "turtle", "copper": "copper",
+}
+
+// armourQuads draws the worn armour over a humanoid model, with the classic 64x32 armour layout.
+func (r *Renderer) armourQuads(out []Quad, e *world.Entity, bone func(string) (mgl32.Mat4, bool), col [3]float32, sky, blk float32) []Quad {
+	human, ok := r.Pack.Geometry("geometry.humanoid")
+	if !ok {
+		return out
+	}
+	for i, name := range e.Armour {
+		if name == "" || name == "minecraft:air" {
+			continue
+		}
+		short := strings.TrimPrefix(name, "minecraft:")
+		mat := short
+		if j := strings.LastIndex(short, "_"); j > 0 {
+			mat = short[:j]
+		}
+		m, ok := armourMaterials[mat]
+		if !ok {
+			continue
+		}
+		piece := armourPieces[i]
+		tex, ok := r.Pack.Texture(fmt.Sprintf("textures/models/armor/%s_%d", m, piece.layer))
+		if !ok {
+			continue
+		}
+		c := col
+		if m == "leather" {
+			// Undyed leather colour.
+			c = [3]float32{col[0] * 0.63, col[1] * 0.4, col[2] * 0.25}
+		}
+		for _, bn := range piece.bones {
+			bm, ok := bone(bn)
+			if !ok {
+				continue
+			}
+			for _, hb := range human.Bones {
+				if hb.Name != bn {
+					continue
+				}
+				for _, cube := range hb.Cubes {
+					cube.Inflate = piece.inflate
+					cube.PerFace = nil
+					out = appendCube(out, bm, cube, tex, 64, 32, c, sky, blk)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// heldItemQuads draws the item in the right hand as a flat sprite.
+func (r *Renderer) heldItemQuads(out []Quad, e *world.Entity, bone func(string) (mgl32.Mat4, bool), col [3]float32, sky, blk float32) []Quad {
+	if e.HeldItem == "" || e.HeldItem == "minecraft:air" {
+		return out
+	}
+	tex, ok := r.Pack.ItemTexture(e.HeldItem)
+	if !ok {
+		return out
+	}
+	m, ok := bone("rightArm")
+	if !ok {
+		return out
+	}
+	// In model space the right hand is at x=-6, y=12. The sprite stands in the YZ plane, its handle
+	// (bottom left of the texture) in the hand and the blade pointing forward and up.
+	const size = 11
+	yc, zc := float32(15.5), float32(-5)
+	x := float32(-6)
+	corners := [4][3]float32{
+		{x, yc + size/2, zc + size/2}, {x, yc + size/2, zc - size/2},
+		{x, yc - size/2, zc - size/2}, {x, yc - size/2, zc + size/2},
+	}
+	uvs := [4][2]float32{{0, 0}, {1, 0}, {1, 1}, {0, 1}}
+	q := Quad{Tex: tex, Mode: ModeCutout}
+	for i := range corners {
+		p := m.Mul4x1(mgl32.Vec4{corners[i][0], corners[i][1], corners[i][2], 1})
+		q.V[i] = Vert{P: p.Vec3(), U: uvs[i][0], V: uvs[i][1], C: col, Sky: sky, Blk: blk}
+	}
+	return append(out, q)
 }
 
 func hiddenBone(name string) bool {
@@ -418,4 +598,49 @@ func (r *Renderer) itemQuads(s *world.State, e *world.Entity, pose world.Pose, c
 	q.V[2] = Vert{P: c.Add(right).Sub(up), U: 1, V: 1, C: col, Sky: sky, Blk: blk}
 	q.V[3] = Vert{P: c.Sub(right).Sub(up), U: 0, V: 1, C: col, Sky: sky, Blk: blk}
 	return []Quad{q}
+}
+
+// tntQuads draws primed TNT: a TNT block that flashes white, like in the game.
+func (r *Renderer) tntQuads(s *world.State, e *world.Entity, pose world.Pose, sky, blk float32) []Quad {
+	faces, ok := r.Pack.BlockFaces("tnt")
+	if !ok {
+		return r.boxQuads(e, pose, sky, blk)
+	}
+	age := (s.Now - e.SpawnedAt).Seconds()
+	flash := int(age/0.25)%2 == 1
+	col := [3]float32{1, 1, 1}
+	if flash {
+		col = [3]float32{2.6, 2.6, 2.6}
+	}
+	// The network position is the block centre raised by 0.49.
+	o := pose.Pos.Sub(mgl32.Vec3{0.5, 0.99, 0.5})
+	corner := func(x, y, z float32) mgl32.Vec3 { return o.Add(mgl32.Vec3{x, y, z}) }
+	type face struct {
+		i     int
+		v     [4]mgl32.Vec3
+		shade float32
+	}
+	fs := []face{
+		{0, [4]mgl32.Vec3{corner(0, 0, 1), corner(1, 0, 1), corner(1, 0, 0), corner(0, 0, 0)}, 0.5},
+		{1, [4]mgl32.Vec3{corner(0, 1, 0), corner(1, 1, 0), corner(1, 1, 1), corner(0, 1, 1)}, 1},
+		{2, [4]mgl32.Vec3{corner(1, 1, 0), corner(0, 1, 0), corner(0, 0, 0), corner(1, 0, 0)}, 0.8},
+		{3, [4]mgl32.Vec3{corner(0, 1, 1), corner(1, 1, 1), corner(1, 0, 1), corner(0, 0, 1)}, 0.8},
+		{4, [4]mgl32.Vec3{corner(0, 1, 0), corner(0, 1, 1), corner(0, 0, 1), corner(0, 0, 0)}, 0.6},
+		{5, [4]mgl32.Vec3{corner(1, 1, 1), corner(1, 1, 0), corner(1, 0, 0), corner(1, 0, 1)}, 0.6},
+	}
+	uv := [4][2]float32{{0, 0}, {1, 0}, {1, 1}, {0, 1}}
+	var out []Quad
+	for _, f := range fs {
+		t := faces[f.i].Tex
+		if t == nil {
+			continue
+		}
+		q := Quad{Tex: t}
+		c := [3]float32{col[0] * f.shade, col[1] * f.shade, col[2] * f.shade}
+		for k := 0; k < 4; k++ {
+			q.V[k] = Vert{P: f.v[k], U: uv[k][0], V: uv[k][1], C: c, Sky: sky, Blk: blk, Lit: flash}
+		}
+		out = append(out, q)
+	}
+	return out
 }

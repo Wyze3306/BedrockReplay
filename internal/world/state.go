@@ -34,6 +34,8 @@ type State struct {
 	byUnique map[int64]uint64
 	Players  map[uuid.UUID]*PlayerInfo
 
+	heldSlot int
+
 	// Self is the recording player's entity (always present after StartGame).
 	Self      *Entity
 	SelfName  string
@@ -55,6 +57,14 @@ type State struct {
 	items map[int32]string
 	// Biomes maps biome IDs to their climate, from BiomeDefinitionList.
 	Biomes map[uint32]Biome
+	// Explosions of the last few seconds, for the explosion effect.
+	Explosions []Explosion
+}
+
+// Explosion is an explosion heard at a position.
+type Explosion struct {
+	Pos mgl32.Vec3
+	T   time.Duration
 }
 
 // Biome is a biome's climate, used for grass/foliage/water colours.
@@ -234,6 +244,17 @@ func (s *State) Apply(ev decode.Event) {
 		s.worldTime, s.timeAt = int64(pk.Time), ev.Time
 	case *packet.GameRulesChanged:
 		s.gameRules(pk.GameRules)
+	case *packet.LevelSoundEvent:
+		if pk.SoundType == packet.SoundEventExplode {
+			n := 0
+			for _, x := range s.Explosions {
+				if ev.Time-x.T < 4*time.Second {
+					s.Explosions[n] = x
+					n++
+				}
+			}
+			s.Explosions = append(s.Explosions[:n], Explosion{Pos: pk.Position, T: ev.Time})
+		}
 	case *packet.LevelEvent:
 		switch pk.EventType {
 		case packet.LevelEventStartRaining:
@@ -361,6 +382,12 @@ func (s *State) Apply(ev decode.Event) {
 		}
 	case *packet.SetActorMotion:
 		// Motion is visible through the next position updates; nothing to do.
+	case *packet.InventoryContent:
+		for i, it := range pk.Content {
+			s.selfSlot(pk.WindowID, uint32(i), it)
+		}
+	case *packet.InventorySlot:
+		s.selfSlot(pk.WindowID, pk.Slot, pk.NewItem)
 	}
 }
 
@@ -389,6 +416,25 @@ func (s *State) applyServerbound(ev decode.Event) {
 		s.Self.SwingAt = ev.Time
 	case *packet.MobEquipment:
 		s.Self.HeldItem = s.itemName(pk.NewItem)
+		s.heldSlot = int(pk.HotBarSlot)
+	}
+}
+
+// selfSlot tracks the recording player's own armour and held item, which the server sends as
+// inventory contents rather than equipment packets.
+func (s *State) selfSlot(window, slot uint32, it protocol.ItemInstance) {
+	if s.Self == nil {
+		return
+	}
+	switch window {
+	case protocol.WindowIDArmour:
+		if slot < 4 {
+			s.Self.Armour[slot] = s.itemName(it)
+		}
+	case protocol.WindowIDInventory:
+		if int(slot) == s.heldSlot {
+			s.Self.HeldItem = s.itemName(it)
+		}
 	}
 }
 

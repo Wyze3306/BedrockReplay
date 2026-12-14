@@ -7,6 +7,9 @@ import (
 	"flag"
 	"log/slog"
 	"os"
+	"sort"
+	"strings"
+	"time"
 
 	"github.com/df-mc/dragonfly/server"
 	"github.com/df-mc/dragonfly/server/block"
@@ -19,6 +22,12 @@ import (
 
 func main() {
 	addr := flag.String("listen", "127.0.0.1:19140", "RakNet address")
+	scene := flag.String("scene", "bench", "scene: bench, arena, build, tnt")
+	kits := flag.String("kits", "", "equipment by player, e.g. Hero:netherite,Bot1:leather")
+	tod := flag.Int("time", 5000, "time of day (ticks: 1000 morning, 6000 noon, 12500 sunset, 18000 night)")
+	waitFor := flag.Int("wait", 1, "start the scenario when this many players have joined")
+	delay := flag.Duration("delay", 3*time.Second, "delay between the start and the scenario event")
+	buildTime := flag.Duration("build-time", 20*time.Second, "build scene: duration of the build")
 	flag.Parse()
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
@@ -49,22 +58,62 @@ func main() {
 
 	w := srv.World()
 	w.StopTime()
-	w.SetTime(5000)
+	w.SetTime(*tod)
 	spawn := w.Spawn()
 	// Keep the scene's chunks loaded: without saving, unloaded chunks would be regenerated empty.
 	loader := world.NewLoader(4, w, world.NopViewer{})
+	var (
+		gy   int
+		tnt  [][3]int
+		plan []placement
+	)
 	_ = w.Do(func(tx *world.Tx) {
 		loader.Move(tx, spawn.Vec3Centre())
 		loader.Load(tx, 81)
-		gy := buildScene(tx, spawn)
-		w.SetSpawn(cube.Pos{spawn.X(), gy + 1, spawn.Z() - 4})
+		gy = ground(tx, spawn)
+		set := func(x, y, z int, b world.Block) { tx.SetBlock(cube.Pos{spawn.X() + x, gy + y, spawn.Z() + z}, b, nil) }
+		switch *scene {
+		case "arena":
+			buildArena(set)
+			w.SetSpawn(cube.Pos{spawn.X(), gy + 1, spawn.Z() - 8})
+		case "tnt":
+			tnt = buildTNTHouse(set)
+			w.SetSpawn(cube.Pos{spawn.X(), gy + 1, spawn.Z() - 12})
+		case "build":
+			plan = castlePlan(spawn.X(), gy, spawn.Z())
+			w.SetSpawn(cube.Pos{spawn.X(), gy + 1, spawn.Z() - 16})
+		default:
+			buildScene(tx, spawn)
+			w.SetSpawn(cube.Pos{spawn.X(), gy + 1, spawn.Z() - 4})
+		}
 	}).Wait(context.Background())
-	log.Info("scene built", "spawn", spawn)
+	log.Info("scene built", "scene", *scene, "spawn", spawn)
 
+	kitOf := parseKits(*kits)
+	joined := 0
 	srv.Listen()
 	for p := range srv.Accept() {
 		log.Info("player joined", "name", p.Name())
-
+		p.Handle(deathHandler{srv: srv})
+		giveKit(p, kitOf[strings.ToLower(p.Name())])
+		joined++
+		if joined != *waitFor {
+			continue
+		}
+		switch *scene {
+		case "build":
+			time.AfterFunc(*delay, func() { startBuild(w, plan, *buildTime) })
+		case "tnt":
+			var pos []cube.Pos
+			for _, t := range tnt {
+				pos = append(pos, cube.Pos{spawn.X() + t[0], gy + t[1], spawn.Z() + t[2]})
+			}
+			// Light a few in the middle: the explosions chain to the rest.
+			sort.Slice(pos, func(i, j int) bool {
+				return pos[i].Vec3().Sub(spawn.Vec3()).Len() < pos[j].Vec3().Sub(spawn.Vec3()).Len()
+			})
+			time.AfterFunc(*delay, func() { igniteTNT(w, pos[:3], 150*time.Millisecond) })
+		}
 	}
 }
 
@@ -82,12 +131,17 @@ func (l rakListener) Disconnect(conn session.Conn, reason string) error {
 	return l.Listener.Disconnect(conn.(*minecraft.Conn), reason)
 }
 
-func buildScene(tx *world.Tx, spawn cube.Pos) int {
-	// Find the ground surface at spawn.
+// ground returns the height of the surface at spawn.
+func ground(tx *world.Tx, spawn cube.Pos) int {
 	gy := spawn.Y()
 	for gy > tx.Range().Min() && tx.Block(cube.Pos{spawn.X(), gy, spawn.Z()}) == (block.Air{}) {
 		gy--
 	}
+	return gy
+}
+
+func buildScene(tx *world.Tx, spawn cube.Pos) int {
+	gy := ground(tx, spawn)
 	ox, oz := spawn.X(), spawn.Z()
 	set := func(x, y, z int, b world.Block) { tx.SetBlock(cube.Pos{ox + x, gy + y, oz + z}, b, nil) }
 

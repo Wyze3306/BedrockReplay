@@ -131,6 +131,44 @@ apparaît comme un joueur normal. Commandes dans le chat :
 Une barre en bas de l'écran affiche le temps, la vitesse et la caméra. Pour filmer, il suffit
 d'utiliser OBS (ou l'enregistreur de Windows) sur le jeu pendant que `!cam auto` réalise le plan.
 
+## 4. Shorts verticaux montés automatiquement
+
+`mcreplay shorts` transforme un enregistrement en short vertical **1080x1920 prêt à poster**
+(TikTok, Reels, YouTube Shorts) : il trouve les temps forts, choisit les plans, gère la vitesse,
+écrit les textes et génère la musique. Tout se fait sans intervention :
+
+```sh
+mcreplay shorts session.mcrec -o short.mp4                      # template choisi tout seul
+mcreplay shorts session.mcrec -analyze                          # voir ce qui a été détecté
+mcreplay shorts pvp.mcrec -hook '1 CONTRE 3' -outro 'TU AURAIS\nSURVÉCU ?'
+mcreplay shorts duel.mcrec -subject Lumi                        # suivre un autre joueur
+```
+
+Ce que fait le monteur :
+
+- **Analyse** : coups (`hurt`), morts, auteur probable de chaque kill (les attaques de celui qui
+  enregistre sont exactes ; pour les autres, c'est le joueur le plus proche qui vient de frapper),
+  explosions, blocs posés, vie de celui qui enregistre.
+- **Templates** :
+  - `fight` : accroche sur le héros face à ses adversaires, caméra à l'épaule qui suit le combat,
+    **kill-cams au ralenti** (tueur et victime alignés, le cadre vertical est étroit), accélération
+    pendant les temps morts, flash et tremblement à chaque kill, compteur « 1/3 … ACE ! », kill feed,
+    cœurs, plan de réaction à la fin ;
+  - `explosion` : plan large, compte à rebours 3-2-1 qui se rapproche, explosion au ralenti avec
+    fumée, survol du cratère ;
+  - `build` : timelapse en orbite qui monte avec la construction, compteur de blocs, révélation finale ;
+  - `auto` : explosion, sinon combat, sinon construction.
+- **Rétention** : accroche en gros dans les 3 premières secondes, sous-titre, barre de progression,
+  question finale pour faire commenter, durée limitée (35 s par défaut, `-max`).
+- **Son** : beat généré à la volée (phonk pour le PvP, chill pour les builds, épique pour les
+  explosions), calé pour que le premier kill tombe sur un temps fort, filtré pendant les ralentis,
+  plus les bruitages (coups, impacts, whoosh, ding, montée, explosion). Aucune musique sous droits.
+- Polices Anton et Montserrat (licence OFL) intégrées.
+
+Le monteur ne dépend que des packets : il marche pareil sur une vraie session enregistrée sur un
+serveur. Les textes par défaut sont en français ; tout se change avec `-hook`, `-sub` et `-outro`.
+Des idées de vidéos, d'accroches et de questions finales : [docs/IDEES_SHORTS.md](docs/IDEES_SHORTS.md).
+
 ## Banc de test sans serveur en ligne
 
 `testbench/` contient un serveur local ([Dragonfly](https://github.com/df-mc/dragonfly)) qui
@@ -141,6 +179,22 @@ sous-chunks comme le vrai client.
 ```sh
 SKINS=~/.cache/mcreplay/vanilla/textures/entity testbench/record-demo.sh demo.mcrec 20
 mcreplay render demo.mcrec -o demo.mp4
+```
+
+`testbench/film.sh` tourne des scènes complètes pour les shorts, avec plusieurs bots qui se
+battent vraiment (déplacements, sauts, coups, recul, morts) et des décors construits par le serveur :
+
+| scène   | contenu |
+|---------|---------|
+| `1v3`   | arène en fin de journée, un joueur en netherite contre trois adversaires qui arrivent l'un après l'autre |
+| `duel`  | duel serré en diamant |
+| `chase` | une proie sans armure poursuivie dans l'arène |
+| `tnt`   | une maison piégée : un joueur entre, le sous-sol rempli de TNT explose en chaîne |
+| `build` | un château se construit bloc par bloc autour du joueur |
+
+```sh
+SKINS=~/.cache/mcreplay/vanilla/textures/entity testbench/film.sh 1v3 1v3.mcrec
+mcreplay shorts 1v3.mcrec -o 1v3.mp4
 ```
 
 Toute la chaîne a été vérifiée ainsi : enregistrement, rendu vidéo, et `serve` rejoué par un bot
@@ -160,7 +214,8 @@ positions, y compris après un `!seek` en arrière.
 - Les serveurs qui envoient des chunks au format « cache de blobs » ne sont pas encore gérés (le
   proxy désactive ce cache côté client, ce qui suffit en général).
 - Le rendu CPU vise la lisibilité et la fidélité des formes, pas le rendu exact de Mojang (pas
-  d'éclairage RTX, de particules ni de nuages pour l'instant).
+  d'éclairage RTX ni de nuages ; seules les explosions ont des particules).
+- Les shorts du dépôt ont été tournés **sur le serveur local avec des bots**, pas sur un vrai serveur.
 
 ## Format `.mcrec`
 
@@ -176,3 +231,5 @@ coupé net (crash, coupure) reste lisible jusqu'au dernier packet complet.
   vient de Dragonfly (MIT).
 - Les textures et modèles vanilla ne sont pas inclus : `mcreplay assets` les télécharge depuis
   [Mojang/bedrock-samples](https://github.com/Mojang/bedrock-samples) sur ta machine.
+- Polices `internal/shorts/fonts/` : Anton et Montserrat, SIL Open Font License 1.1 (voir le README
+  du dossier).

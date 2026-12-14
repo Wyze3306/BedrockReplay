@@ -19,7 +19,7 @@ const VanillaRepo = "https://github.com/Mojang/bedrock-samples"
 var vanillaPaths = []string{
 	"blocks.json", "biomes_client.json", "textures/terrain_texture.json", "textures/flipbook_textures.json",
 	"textures/item_texture.json", "textures/blocks/", "textures/entity/", "textures/items/",
-	"textures/colormap/", "textures/environment/", "models/", "entity/",
+	"textures/colormap/", "textures/environment/", "textures/models/", "textures/particle/", "models/", "entity/",
 }
 
 // DefaultVanillaDir is where the vanilla pack is cached.

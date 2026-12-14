@@ -28,6 +28,7 @@ Usage:
   mcreplay info    session.mcrec
   mcreplay render  session.mcrec -o video.mp4 [options]   (see mcreplay render -h)
   mcreplay serve   session.mcrec [-listen 0.0.0.0:19133]   (replay into the real game)
+  mcreplay shorts  session.mcrec [-template auto] [-o short.mp4]  (auto-edited vertical short)
   mcreplay assets  [-dir DIR]                               (download the vanilla resource pack)
 
 Game version: Minecraft Bedrock %s (protocol %d).
@@ -52,6 +53,8 @@ func main() {
 		err = cmdRender(ctx, os.Args[2:])
 	case "serve":
 		err = cmdServe(ctx, os.Args[2:])
+	case "shorts":
+		err = cmdShorts(ctx, os.Args[2:])
 	case "assets":
 		err = cmdAssets(ctx, os.Args[2:])
 	case "-h", "--help", "help":

@@ -35,7 +35,8 @@ type Options struct {
 	SSAA          int // supersampling factor (1 = off)
 	Distance      int // render distance in chunks
 	NameTags      bool
-	HideSelf      bool // do not draw the recording player (first-person view)
+	HideSelf      bool   // do not draw the recording player (first-person view)
+	HideName      string // do not draw this player (first-person view of another player)
 	Clouds        bool
 }
 

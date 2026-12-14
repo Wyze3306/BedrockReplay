@@ -25,6 +25,7 @@ type Options struct {
 	CRF           int    // x264 quality (lower is better, 18 is visually lossless)
 	Preset        string // x264 preset
 	Audio         string // optional audio file to mux in
+	Filter        string // optional ffmpeg video filter (e.g. "scale=1080:1920:flags=lanczos")
 	Log           io.Writer
 }
 
@@ -66,6 +67,12 @@ func Create(path string, o Options) (Writer, error) {
 	case ".gif":
 		args = append(args, "-vf", "split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4")
 	default:
+		if o.Filter != "" {
+			args = append(args, "-vf", o.Filter)
+		}
+		if o.Audio != "" {
+			args = append(args, "-c:a", "aac", "-b:a", "192k")
+		}
 		args = append(args, "-c:v", "libx264", "-preset", o.Preset, "-crf", fmt.Sprint(o.CRF),
 			"-pix_fmt", "yuv420p", "-movflags", "+faststart")
 	}
