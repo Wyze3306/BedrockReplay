@@ -1,0 +1,5 @@
+*.mcrec
+*.mp4
+/mcreplay
+frames/
+bin/
